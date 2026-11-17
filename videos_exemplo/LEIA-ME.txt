@@ -1,0 +1,8 @@
+arremesso_exemplo_mixkit.mp4
+Fonte: Mixkit, clipe 44444 "Talented basketball player practicing shots"
+https://mixkit.co/free-stock-video/talented-basketball-player-practicing-shots-44444/
+Licenca Mixkit (uso gratuito).
+
+Como testar: envie no ShotLab, arraste o controle "Quadro" para ~9 s
+(a camera se move neste clipe) e clique nas bordas esquerda e direita do aro.
+Resultado esperado: 1 arremesso por volta de 9,3 s, cesta provavel.

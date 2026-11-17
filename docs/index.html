@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <title>ShotLab</title>
+  <meta name="description" content="Análise da mecânica de arremesso de basquete a partir de vídeos do celular. Tudo roda no seu aparelho.">
+  <meta name="theme-color" content="#121211">
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icones/icone-192.png">
+  <link rel="apple-touch-icon" href="icones/icone-192.png">
+  <link rel="stylesheet" href="css/app.css?v=2">
+</head>
+<body>
+  <header class="topo">
+    <a href="#/" class="marca" aria-label="ShotLab — início">ShotLab</a>
+    <a href="#/ajuda" class="btn btn-sm">📱 Posicionar o celular</a>
+  </header>
+
+  <main id="app">
+    <!-- INÍCIO -->
+    <section id="tela-inicio" class="tela">
+      <div class="novo">
+        <h1>Novo treino</h1>
+        <p class="sub">Filme de lado, com o celular parado, você inteiro e o aro no quadro.
+          <a href="#/ajuda">Veja onde colocar o celular</a>.</p>
+        <div class="novo-botoes">
+          <label class="btn btn-primario btn-grande">🎥 Gravar agora
+            <input id="in-gravar" type="file" accept="video/*" capture="environment" hidden></label>
+          <label class="btn btn-grande">📁 Escolher vídeo
+            <input id="in-escolher" type="file" accept="video/*" hidden></label>
+        </div>
+        <p class="sub pequeno">O vídeo e a análise ficam só neste aparelho. Nada é enviado para a internet.</p>
+      </div>
+      <h2>Seus treinos</h2>
+      <ul id="lista" class="lista"></ul>
+      <p id="espaco" class="sub pequeno"></p>
+    </section>
+
+    <!-- MARCAR ARO -->
+    <section id="tela-aro" class="tela" hidden>
+      <a href="#/" class="voltar">← Treinos</a>
+      <h1>Marque o aro</h1>
+      <p class="sub">Toque na <b>borda esquerda</b> e depois na <b>borda direita</b> do aro. Segure o dedo para ver com lupa.
+        O aro serve de régua (45,7 cm) e permite medir a entrada da bola e se foi cesta.</p>
+      <div class="quadro-aro" id="quadro-aro">
+        <canvas id="aro-canvas"></canvas>
+        <canvas id="aro-lupa" class="lupa" width="160" height="160" hidden></canvas>
+      </div>
+      <label class="campo">Escolha um quadro em que o aro apareça bem
+        <input id="aro-tempo" type="range" min="0" max="1" step="0.01" value="0"></label>
+      <p id="aro-info" class="sub">Nenhum ponto marcado</p>
+      <details class="opcoes">
+        <summary>Opções</summary>
+        <label class="campo">Mão de arremesso
+          <select id="sel-mao"><option value="d">Direita</option><option value="e">Esquerda</option></select></label>
+        <label class="campo">Velocidade do vídeo
+          <select id="sel-vel">
+            <option value="1">Tempo real (normal)</option>
+            <option value="0.5">Câmera lenta 2×</option>
+            <option value="0.25">Câmera lenta 4×</option>
+            <option value="0.125">Câmera lenta 8×</option>
+          </select></label>
+      </details>
+      <div class="barra-acoes">
+        <button id="btn-limpar-aro" class="btn">Limpar</button>
+        <button id="btn-sem-aro" class="btn">Sem aro</button>
+        <button id="btn-analisar" class="btn btn-primario" disabled>Analisar</button>
+      </div>
+    </section>
+
+    <!-- PROCESSANDO -->
+    <section id="tela-processando" class="tela" hidden>
+      <h1>Analisando…</h1>
+      <p id="proc-etapa" class="sub"></p>
+      <div class="barra"><div id="proc-barra"></div></div>
+      <p id="proc-resta" class="sub"></p>
+      <div class="aviso-suave">
+        <b>Deixe esta tela aberta.</b> O celular faz toda a análise sozinho; se você trocar de aplicativo ou a tela
+        apagar, o navegador pode pausar o trabalho.
+      </div>
+      <button id="btn-cancelar" class="btn">Cancelar</button>
+    </section>
+
+    <!-- RESULTADO -->
+    <section id="tela-treino" class="tela" hidden>
+      <a href="#/" class="voltar">← Treinos</a>
+      <div class="cab">
+        <div>
+          <h1 id="tr-titulo"></h1>
+          <p id="tr-sub" class="sub"></p>
+        </div>
+      </div>
+      <div class="barra-acoes acoes-treino">
+        <a id="tr-comparar" class="btn btn-primario">⇄ Comparar</a>
+        <button id="tr-ref" class="btn">☆ Referência</button>
+        <button id="tr-remarcar" class="btn">Remarcar aro</button>
+        <button id="tr-apagar" class="btn btn-perigo">Apagar</button>
+      </div>
+      <div class="player">
+        <div class="player-area">
+          <video id="tr-video" playsinline controls muted preload="auto"></video>
+          <canvas class="sobre"></canvas>
+          <div class="painel" hidden></div>
+        </div>
+        <div class="vel" role="group" aria-label="Velocidade do vídeo">
+          <button data-vel="0.25" class="btn btn-sm">0,25×</button>
+          <button data-vel="0.5" class="btn btn-sm">0,5×</button>
+          <button data-vel="1" class="btn btn-sm ativo">1×</button>
+        </div>
+      </div>
+      <details id="tr-avisos" class="avisos"></details>
+      <div id="tr-tiles" class="tiles"></div>
+      <div id="tr-foco" class="foco"></div>
+      <h2>Arremessos</h2>
+      <div id="tr-cards" class="cards"></div>
+      <h2>Consistência por métrica</h2>
+      <p class="sub">Cada ponto é um arremesso; a faixa verde é a referência geral. Mais importante que estar na faixa é
+        os pontos ficarem <b>juntos</b>.</p>
+      <div id="tr-metricas" class="metricas"></div>
+      <details class="opcoes"><summary>Tabela com todos os valores</summary><div id="tr-tabela"></div></details>
+    </section>
+
+    <!-- COMPARAR -->
+    <section id="tela-comparar" class="tela" hidden>
+      <a id="cp-voltar" class="voltar">← Voltar ao treino</a>
+      <h1>Comparar arremessos</h1>
+      <p id="cp-sub" class="sub"></p>
+      <div class="cp-escolhas">
+        <label class="campo">Comparar com <select id="cp-ref"></select></label>
+        <div class="dupla">
+          <label class="campo">Esquerda <select id="cp-a"></select></label>
+          <label class="campo">Direita <select id="cp-b"></select></label>
+        </div>
+        <label class="check"><input id="cp-espelhar" type="checkbox"> Espelhar o da direita</label>
+      </div>
+      <p id="cp-dica" class="sub pequeno"></p>
+      <div class="cp-grade">
+        <figure><div class="player-area"><video id="cp-va" playsinline muted preload="auto"></video><canvas class="sobre"></canvas></div><figcaption id="cp-la"></figcaption></figure>
+        <figure><div class="player-area" id="cp-area-b"><video id="cp-vb" playsinline muted preload="auto"></video><canvas class="sobre"></canvas></div><figcaption id="cp-lb"></figcaption></figure>
+      </div>
+      <div class="cp-tempo">
+        <input id="cp-tau" type="range" min="-1.2" max="1" step="0.01" value="-0.8" aria-label="Tempo em relação à soltura">
+        <span id="cp-tau-txt"></span>
+      </div>
+      <div class="barra-acoes">
+        <button id="cp-ant" class="btn" aria-label="Voltar um quadro">◀</button>
+        <button id="cp-play" class="btn btn-primario">▶ Tocar</button>
+        <button id="cp-prox" class="btn" aria-label="Avançar um quadro">▶︎|</button>
+      </div>
+      <div class="vel" role="group" aria-label="Velocidade">
+        <button data-cvel="0.25" class="btn btn-sm ativo">0,25×</button>
+        <button data-cvel="0.5" class="btn btn-sm">0,5×</button>
+        <button data-cvel="1" class="btn btn-sm">1×</button>
+      </div>
+      <p class="sub pequeno">Os dois vídeos ficam presos no momento da soltura (tempo 0; negativo = antes). Use a câmera lenta
+        e o quadro a quadro para ver onde o movimento muda.</p>
+    </section>
+
+    <!-- AJUDA: POSIÇÃO DO CELULAR -->
+    <section id="tela-ajuda" class="tela" hidden>
+      <a href="#/" class="voltar">← Treinos</a>
+      <h1>Onde colocar o celular</h1>
+      <p class="sub">Mude as opções e veja, no celular desenhado, o que a câmera vai enquadrar.</p>
+      <div class="sim">
+        <div class="sim-visual">
+          <figure class="sim-celular-box">
+            <div id="sim-celular" class="sim-celular"><svg id="sim-tela" role="img" aria-label="Simulação do que a câmera do celular enquadra"></svg></div>
+            <figcaption>O que o celular vê</figcaption>
+          </figure>
+        </div>
+        <div id="sim-checks" class="sim-checks" aria-live="polite"></div>
+        <div class="sim-controles">
+          <fieldset><legend>Posição do celular</legend>
+            <label><input type="radio" name="sim-pos" value="lado" checked> De lado <span class="rec">recomendado</span></label>
+            <label><input type="radio" name="sim-pos" value="frente"> De frente (embaixo da cesta)</label>
+            <label><input type="radio" name="sim-pos" value="tras"> Por trás de você</label>
+          </fieldset>
+          <fieldset><legend>Orientação</legend>
+            <label><input type="radio" name="sim-ori" value="h" checked> Horizontal <span class="rec">recomendado</span></label>
+            <label><input type="radio" name="sim-ori" value="v"> Vertical</label>
+          </fieldset>
+          <label class="campo">De onde você arremessa
+            <select id="sim-arremesso">
+              <option value="4.6">Lance livre (4,6 m da cesta)</option>
+              <option value="3">Perto da cesta (3 m)</option>
+              <option value="5.5">Meia distância (5,5 m)</option>
+              <option value="6.75">Três pontos (6,75 m)</option>
+            </select></label>
+          <label class="campo"><span><span id="sim-dist-rot">Distância do celular</span>: <b id="sim-dist-txt"></b></span>
+            <input id="sim-dist" type="range" min="1.5" max="14" step="0.5" value="6"></label>
+          <label class="campo">Altura do celular
+            <select id="sim-altura">
+              <option value="0.4">No chão / mochila (0,4 m)</option>
+              <option value="1.0" selected>Cintura / tripé (1,0 m)</option>
+              <option value="1.5">Peito / na mão (1,5 m)</option>
+            </select></label>
+        </div>
+        <figure class="sim-quadra-box">
+          <svg id="sim-quadra" viewBox="0 0 400 260" role="img" aria-label="Vista de cima da quadra com a posição do celular"></svg>
+          <figcaption>Vista de cima da quadra</figcaption>
+        </figure>
+      </div>
+      <div class="cartao">
+        <h2>Resumo</h2>
+        <ul>
+          <li><b>De lado</b> é o único ângulo em que o app mede arco, ângulo de saída e entrada, e cesta/erro.</li>
+          <li><b>Horizontal</b> cabe você e a cesta juntos sem ficar muito longe.</li>
+          <li><b>Celular parado</b> (tripé, mochila, banco) dá as medidas mais precisas; na mão também funciona.</li>
+          <li>Mire no <b>meio do caminho</b> entre você e a cesta e confira se os pés e o aro aparecem.</li>
+        </ul>
+      </div>
+    </section>
+  </main>
+
+  <!-- diálogos -->
+  <dialog id="dlg" class="dialogo">
+    <form method="dialog">
+      <h2 id="dlg-titulo"></h2>
+      <p id="dlg-texto"></p>
+      <div class="dlg-botoes">
+        <button id="dlg-cancelar" value="cancelar" class="btn">Cancelar</button>
+        <button id="dlg-ok" value="ok" class="btn btn-perigo-cheio"></button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="dlg-ref" class="dialogo">
+    <form method="dialog">
+      <h2 id="dlg-ref-titulo">Usar como referência</h2>
+      <p>Marque aqui o seu melhor treino: ele aparece em "Comparar" de todos os outros.</p>
+      <label class="campo">Nome da referência
+        <input id="ref-nome" type="text" maxlength="60" placeholder="Ex.: Meu melhor – lance livre"></label>
+      <div class="dlg-botoes">
+        <button id="ref-remover" value="remover" class="btn btn-perigo" hidden>Remover</button>
+        <span class="espaco"></span>
+        <button value="cancelar" class="btn">Cancelar</button>
+        <button value="salvar" class="btn btn-primario">Salvar</button>
+      </div>
+    </form>
+  </dialog>
+  <div id="toast" class="toast" role="status" hidden></div>
+
+  <script src="js/simulador.js?v=1"></script>
+  <script type="module" src="js/app.js?v=2"></script>
+</body>
+</html>

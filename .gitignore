@@ -1,0 +1,8 @@
+.venv/
+/dados/
+/modelos/
+__pycache__/
+*.pyc
+videos_exemplo/*.mp4
+.impeccable/
+docs/_teste/
