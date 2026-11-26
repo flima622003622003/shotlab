@@ -96,6 +96,8 @@ main { padding: 1.25rem 1.5rem 3rem; max-width: 1280px; }
 .cab-sessao { display: flex; justify-content: space-between; gap: 1rem; flex-wrap: wrap; align-items: flex-start; }
 .acoes { display: flex; gap: .5rem; }
 .status-box, .aro { background: var(--superficie); border-radius: var(--raio); padding: 1rem 1.25rem; margin-top: 1rem; }
+.status-box.alerta { border: 1px solid var(--erro); }
+.status-box.alerta p { color: var(--erro-texto); }
 .aro h3 { margin-top: 0; }
 .aro-quadro { position: relative; display: inline-block; max-width: 100%; }
 .aro-quadro img { display: block; max-width: 100%; max-height: 62vh; border-radius: 6px; }

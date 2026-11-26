@@ -1,7 +1,7 @@
 "use strict";
 
 const $ = (s) => document.querySelector(s);
-const estado = { sessoes: [], atual: null, refs: null, pontosAro: [], timer: null, imgAro: null };
+const estado = { sessoes: [], atual: null, refs: null, pontosAro: [], timer: null, imgAro: null, status: null, semServidor: false };
 
 const fmtNum = (v, casas = 1) =>
   v === null || v === undefined ? "—" : Number(v).toLocaleString("pt-BR", { minimumFractionDigits: casas, maximumFractionDigits: casas });
@@ -9,14 +9,22 @@ const topo = (f) => (f[1] === null ? null : f[1]);
 const casasDe = (un) => (["s", "m", "m/s"].includes(un) ? 2 : 0);
 const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 
+// Só existe na versão PC (web/): a versão celular (docs/) roda no navegador, sem servidor.
+const MSG_SEM_SERVIDOR = "O ShotLab no PC parou de responder. Abra o iniciar.bat de novo e deixe a janela dele aberta. "
+  + "Esta tela se atualiza sozinha quando ele voltar, e o processamento do vídeo recomeça automaticamente.";
+
+/** Erro com semServidor = true quando o ShotLab não respondeu (fechado, caiu, ou outro programa na porta). */
 async function api(url, opts = {}) {
-  const r = await fetch(url, opts);
+  const semServidor = () => Object.assign(new Error(MSG_SEM_SERVIDOR), { semServidor: true });
+  let r;
+  try { r = await fetch(url, opts); } catch (_) { throw semServidor(); }
   if (!r.ok) {
-    let msg = r.statusText;
-    try { msg = (await r.json()).detail || msg; } catch (_) {}
-    throw new Error(msg);
+    let corpo = null;
+    try { corpo = await r.json(); } catch (_) {}
+    if (!corpo || !("detail" in corpo)) throw semServidor();   // resposta que não veio do ShotLab
+    throw Object.assign(new Error(corpo.detail || r.statusText), { status: r.status });
   }
-  return r.json();
+  try { return await r.json(); } catch (_) { throw semServidor(); }
 }
 
 // ------------------------------------------------------------ navegação
@@ -153,9 +161,20 @@ async function abrirSessao(id, forcarAro = false) {
   pararComp();
   estado.atual = id;
   mostrar("tela-sessao");
-  carregarLista();
-  const m = await api(`/api/sessoes/${id}`);
+  carregarLista().catch(() => {});
+  let m;
+  try {
+    m = await api(`/api/sessoes/${id}`);
+  } catch (e) {
+    if (estado.atual !== id) return;
+    if (!e.semServidor) { estado.atual = null; mostrar("tela-envio"); return alert(e.message); }
+    mostrarSemServidor();
+    estado.timer = setTimeout(() => abrirSessao(id, forcarAro), 3000);
+    return;
+  }
   if (estado.atual !== id) return;
+  esconderSemServidor();
+  estado.status = m.status;
   $("#sessao-titulo").textContent = m.nome;
   $("#sessao-sub").textContent = `Enviado em ${m.criado_em}` + (m.video ? ` · ${(m.video.quadros / m.video.fps).toFixed(1)} s · ${Math.round(m.video.fps)} fps` : "");
   $("#sel-mao").value = m.mao || "d";
@@ -199,11 +218,23 @@ async function abrirSessao(id, forcarAro = false) {
 
 async function atualizarStatus(id) {
   if (estado.atual !== id) return;
-  const m = await api(`/api/sessoes/${id}`);
+  let m;
+  try {
+    m = await api(`/api/sessoes/${id}`);
+  } catch (e) {
+    if (estado.atual !== id) return;
+    if (!e.semServidor) return abrirSessao(id);        // ex.: treino apagado em outra aba
+    mostrarSemServidor();
+    estado.timer = setTimeout(() => atualizarStatus(id), 3000);
+    return;
+  }
+  if (estado.atual !== id) return;
+  if (estado.semServidor) return abrirSessao(id);      // voltou: recarrega tudo (o servidor pode ter retomado o trabalho)
+  if (m.status !== estado.status) { estado.status = m.status; atualizarBotaoAnalisar(); }
   const painelAroAberto = !$("#painel-aro").classList.contains("oculto");
   if (["na_fila", "processando"].includes(m.status)) {
     mostrarStatus(m);
-    if (Math.random() < 0.2) carregarLista();   // atualiza o % na lista de vez em quando
+    if (Math.random() < 0.2) carregarLista().catch(() => {});   // atualiza o % na lista de vez em quando
     if (painelAroAberto && m.video && !estado.imgAro) prepararAro(m);
     estado.timer = setTimeout(() => atualizarStatus(id), 1000);
   } else if (m.status === "detectado" && painelAroAberto) {
@@ -228,7 +259,7 @@ function mostrarStatus(m) {
     texto = `${m.etapa || "Processando"}${tempoRestante(m.etapa, p)}.`;
     progressoBarra(barra, p, m.etapa || "");
   }
-  if (m.analise_pedida) texto += " A análise começa assim que a detecção terminar.";
+  if (m.analise_pedida) texto += " ✓ Análise agendada: começa sozinha quando a detecção terminar (não precisa ficar nesta tela).";
   else if (!m.aro) texto += " Enquanto isso, marque o aro abaixo.";
   $("#status-texto").textContent = texto;
 }
@@ -301,7 +332,31 @@ function atualizarInfoAro() {
   $("#aro-info").textContent = n === 0 ? "Clique na borda esquerda do aro" : n === 1 ? "Agora clique na borda direita" :
     `Aro marcado: ${Math.round(Math.abs(estado.pontosAro[1][0] - estado.pontosAro[0][0]))} px de largura`;
   $("#btn-analisar").disabled = n !== 2;
+  atualizarBotaoAnalisar();
   desenharAro();
+}
+
+/** Enquanto o vídeo ainda processa, o botão agenda a análise em vez de rodar na hora. */
+function atualizarBotaoAnalisar() {
+  const b = $("#btn-analisar");
+  const processando = ["na_fila", "processando"].includes(estado.status);
+  b.textContent = processando ? "Analisar quando terminar ⏳" : "Analisar";
+  b.title = processando
+    ? "O vídeo ainda está sendo processado. A análise fica agendada e começa sozinha quando ele terminar."
+    : "";
+}
+
+function mostrarSemServidor() {
+  estado.semServidor = true;
+  $("#painel-status").classList.remove("oculto");
+  $("#painel-status").classList.add("alerta");
+  $("#status-barra").classList.add("oculto");
+  $("#status-texto").textContent = "⚠ " + MSG_SEM_SERVIDOR;
+}
+
+function esconderSemServidor() {
+  estado.semServidor = false;
+  $("#painel-status").classList.remove("alerta");
 }
 
 function configurarAro() {
