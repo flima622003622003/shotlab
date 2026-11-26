@@ -205,17 +205,17 @@ export function modeloAro(cv, canvasRef, aro) {
   return { modelo, off: [cx - x1, cy - y1], aro };
 }
 
-/** Procura o aro no quadro t perto da posição prevista. Retorna {centro, score}. */
-export function acharAro(cv, canvas, m, M) {
-  const prev = aplicar(M, [m.aro.cx, m.aro.cy]), r = escalaDe(M), lw = m.aro.largura;
-  const rgba = cv.imread(canvas), cinza = new cv.Mat();
-  cv.cvtColor(rgba, cinza, cv.COLOR_RGBA2GRAY); rgba.delete();
-  let melhor = { score: -1, centro: null };
-  for (const fator of [0.94, 1, 1.06]) {
-    const s = r * fator, mod = new cv.Mat();
+const SCORE_PERTO = 0.30;   // nota menor também vale se o aro estiver onde o movimento previa
+const FATORES_ARO = [0.92, 0.96, 1, 1.04, 1.08];
+
+/** Procura o aro perto de `prev` (pixels do quadro), com o modelo na escala s0. Retorna {score, centro, s}. */
+function procurarAro(cv, cinza, m, prev, s0, lwT) {
+  let melhor = { score: -1, centro: null, s: s0 };
+  for (const fator of FATORES_ARO) {
+    const s = s0 * fator, mod = new cv.Mat();
     cv.resize(m.modelo, mod, new cv.Size(0, 0), s, s, s < 1 ? cv.INTER_AREA : cv.INTER_LINEAR);
     if (mod.rows < 8 || mod.cols < 8) { mod.delete(); continue; }
-    const busca = 0.9 * lw * r + 25, ox = prev[0] - m.off[0] * s, oy = prev[1] - m.off[1] * s;
+    const busca = 0.9 * lwT + 25, ox = prev[0] - m.off[0] * s, oy = prev[1] - m.off[1] * s;
     const bx1 = Math.max(0, ox - busca) | 0, by1 = Math.max(0, oy - busca) | 0;
     const bx2 = Math.min(cinza.cols, ox + mod.cols + busca) | 0, by2 = Math.min(cinza.rows, oy + mod.rows + busca) | 0;
     if (bx2 - bx1 >= mod.cols && by2 - by1 >= mod.rows) {
@@ -223,14 +223,37 @@ export function acharAro(cv, canvas, m, M) {
       cv.matchTemplate(janela, mod, res, cv.TM_CCOEFF_NORMED);
       const mm = cv.minMaxLoc(res);
       if (mm.maxVal > melhor.score) {
-        melhor = { score: mm.maxVal, centro: [bx1 + mm.maxLoc.x + m.off[0] * s, by1 + mm.maxLoc.y + m.off[1] * s] };
+        melhor = { score: mm.maxVal, centro: [bx1 + mm.maxLoc.x + m.off[0] * s, by1 + mm.maxLoc.y + m.off[1] * s], s };
       }
       janela.delete(); res.delete();
     }
     mod.delete();
   }
-  cinza.delete();
   return melhor;
+}
+
+/** Segue o aro prevendo a partir do ÚLTIMO quadro em que ele foi achado (posição e tamanho),
+ *  e não só do quadro marcado: com a câmera se aproximando o aro cresce, e a previsão pela
+ *  compensação global vai se afastando. (Mesma lógica em shotlab/movimento.py.) */
+export class SeguidorAro {
+  constructor(m, q, Ts) {
+    this.m = m; this.Ts = Ts; this.lw0 = m.aro.largura;
+    this.ultT = q; this.ultC = [m.aro.cx, m.aro.cy]; this.ultLw = this.lw0;
+  }
+
+  /** Procura o aro no quadro t (desenhado em `canvas`). Retorna {centro, ok}. */
+  passo(cv, canvas, t) {
+    const M = mul(inv(this.Ts[t]), this.Ts[this.ultT]);
+    const prev = aplicar(M, this.ultC), lwT = this.ultLw * escalaDe(M);
+    const rgba = cv.imread(canvas), cinza = new cv.Mat();
+    cv.cvtColor(rgba, cinza, cv.COLOR_RGBA2GRAY); rgba.delete();
+    const r = procurarAro(cv, cinza, this.m, prev, lwT / this.lw0, lwT);
+    cinza.delete();
+    const ok = !!r.centro && (r.score >= SCORE_MIN ||
+      (r.score >= SCORE_PERTO && Math.hypot(r.centro[0] - prev[0], r.centro[1] - prev[1]) <= 0.35 * lwT + 4));
+    if (ok) { this.ultT = t; this.ultC = r.centro; this.ultLw = this.lw0 * r.s; }
+    return { centro: r.centro, ok };
+  }
 }
 
 /** Ajusta cada T com uma translação para o aro rastreado cair no aro de referência. */

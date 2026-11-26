@@ -114,64 +114,116 @@ def estabilizar(pose: np.ndarray, bola: np.ndarray, Ts: np.ndarray):
 
 # ---------------------------------------------------------------- rastreio do aro
 
-SCORE_MIN = 0.55
+SCORE_MIN = 0.55          # nota que, sozinha, já basta para confiar no aro encontrado
+SCORE_PERTO = 0.30        # nota menor também vale se o aro estiver onde o movimento previa
+FATORES_ARO = (0.92, 0.96, 1.0, 1.04, 1.08)
+
+
+def _recorte_aro(cinza: np.ndarray, cx: float, cy: float, lw: float):
+    """Recorte do aro (+ parte de baixo da tabela) e a posição do centro do aro dentro dele."""
+    hw, hh = 1.1 * lw, 0.8 * lw            # meia largura/altura do recorte
+    oy = -0.25 * lw                         # sobe um pouco: pega a parte de baixo da tabela
+    x1, x2 = int(max(0, cx - hw)), int(min(cinza.shape[1], cx + hw))
+    y1, y2 = int(max(0, cy + oy - hh)), int(min(cinza.shape[0], cy + oy + hh))
+    return cinza[y1:y2, x1:x2], np.array([cx - x1, cy - y1])
+
+
+def _procurar_aro(img: np.ndarray, x0: int, y0: int, modelo, off, prev, s0: float, lw_t: float):
+    """Procura o modelo perto de `prev` (pixels do quadro). `img` é o quadro inteiro ou um
+    pedaço dele cujo canto superior esquerdo está em (x0, y0). Retorna (nota, centro, escala)."""
+    melhor = (-1.0, None, s0)
+    for fator in FATORES_ARO:
+        s = s0 * fator
+        mod = cv2.resize(modelo, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
+        mh, mw = mod.shape
+        if mh < 8 or mw < 8:
+            continue
+        busca = 0.9 * lw_t + 25
+        ox, oy = prev - off * s                # canto previsto do recorte
+        bx1, by1 = int(max(x0, ox - busca)), int(max(y0, oy - busca))
+        bx2 = int(min(x0 + img.shape[1], ox + mw + busca))
+        by2 = int(min(y0 + img.shape[0], oy + mh + busca))
+        janela = img[by1 - y0:by2 - y0, bx1 - x0:bx2 - x0]
+        if janela.shape[0] < mh or janela.shape[1] < mw:
+            continue
+        res = cv2.matchTemplate(janela, mod, cv2.TM_CCOEFF_NORMED)
+        _, val, _, loc = cv2.minMaxLoc(res)
+        if val > melhor[0]:
+            melhor = (float(val), np.array([bx1 + loc[0], by1 + loc[1]]) + off * s, s)
+    return melhor
+
+
+class _SeguidorAro:
+    """Prevê o aro a partir do ÚLTIMO quadro em que ele foi achado (posição e tamanho), e não
+    só do quadro marcado: com a câmera se aproximando o aro cresce, e a previsão pela
+    compensação global vai se afastando. (Mesma lógica em docs/js/motor/movimento.js.)"""
+
+    def __init__(self, modelo, off, aro, q, Ts, inv):
+        self.modelo, self.off, self.lw0 = modelo, off, float(aro["largura"])
+        self.Ts, self.inv = Ts, inv
+        self.ult_t, self.ult_c, self.ult_lw = q, np.array([aro["cx"], aro["cy"]], float), self.lw0
+
+    def previsao(self, t):
+        M = self.inv[t] @ self.Ts[self.ult_t]
+        return aplicar_pontos(M, self.ult_c), self.ult_lw * escala_de(M)
+
+    def passo(self, t, img, x0=0, y0=0):
+        prev, lw_t = self.previsao(t)
+        nota, centro, s = _procurar_aro(img, x0, y0, self.modelo, self.off, prev, lw_t / self.lw0, lw_t)
+        ok = centro is not None and (
+            nota >= SCORE_MIN or (nota >= SCORE_PERTO and float(np.hypot(*(centro - prev))) <= 0.35 * lw_t + 4))
+        if ok:
+            self.ult_t, self.ult_c, self.ult_lw = t, centro, self.lw0 * s
+        return centro, ok
+
+
+def _guardar(centros, conf, t, centro, ok):
+    if centro is not None:
+        centros[t], conf[t] = centro, ok
 
 
 def rastrear_aro(quadro_ref: np.ndarray, quadros, aro: dict, Ts: np.ndarray):
-    """Segue o aro quadro a quadro.
+    """Segue o aro quadro a quadro, a partir do quadro marcado: para frente e para trás.
 
-    A compensação global (Ts) dá a posição prevista; a posição real é procurada ao
-    redor dela por correlação com um recorte do aro (+ parte da tabela) tirado do
-    quadro em que o usuário marcou (quadro_ref). `quadros` é um iterador (lido em
-    sequência, sem carregar o vídeo todo na memória).
+    A posição real é procurada ao redor da prevista por correlação com um recorte do aro
+    (+ parte da tabela) tirado do quadro em que o usuário marcou (quadro_ref). `quadros` é
+    um iterador lido UMA vez, em sequência; dos quadros antes do marcado guarda só um pedaço
+    em volta do aro, para a volta para trás.
     Retorna (centros[N,2] no quadro, confiável[N]).
     """
     q = int(min(max(0, aro.get("quadro", 0)), len(Ts) - 1))
-    cx, cy, lw = float(aro["cx"]), float(aro["cy"]), float(aro["largura"])
+    lw = float(aro["largura"])
     n = len(Ts)
     centros = np.full((n, 2), np.nan)
     conf = np.zeros(n, bool)
     inv = np.linalg.inv(Ts)
 
-    ref = cv2.cvtColor(quadro_ref, cv2.COLOR_BGR2GRAY)
-    hw, hh = 1.1 * lw, 0.8 * lw            # meia largura/altura do recorte
-    oy = -0.25 * lw                         # sobe um pouco: pega a parte de baixo da tabela
-    x1, x2 = int(max(0, cx - hw)), int(min(ref.shape[1], cx + hw))
-    y1, y2 = int(max(0, cy + oy - hh)), int(min(ref.shape[0], cy + oy + hh))
-    modelo = ref[y1:y2, x1:x2]
+    modelo, off = _recorte_aro(cv2.cvtColor(quadro_ref, cv2.COLOR_BGR2GRAY), aro["cx"], aro["cy"], lw)
     if modelo.size == 0 or min(modelo.shape) < 8:
         return centros, conf
-    off = np.array([cx - x1, cy - y1])      # posição do centro do aro dentro do recorte
 
+    frente = _SeguidorAro(modelo, off, aro, q, Ts, inv)
+    pedacos = {}                                       # t < q: (cinza, x0, y0)
     for t, quadro in enumerate(quadros):
         if t >= n:
             break
-        cinza_t = cv2.cvtColor(quadro, cv2.COLOR_BGR2GRAY)
-        M = inv[t] @ Ts[q]                  # quadro q -> quadro t
-        prev = aplicar_pontos(M, np.array([cx, cy]))
-        r = escala_de(M)
-        melhor = (-1.0, None)
-        for fator in (0.94, 1.0, 1.06):
-            s = r * fator
-            mod = cv2.resize(modelo, None, fx=s, fy=s, interpolation=cv2.INTER_AREA if s < 1 else cv2.INTER_LINEAR)
-            mh, mw = mod.shape
-            if mh < 8 or mw < 8:
-                continue
-            busca = 0.9 * lw * r + 25
-            ox, oy0 = prev - off * s       # canto previsto do recorte
-            bx1, by1 = int(max(0, ox - busca)), int(max(0, oy0 - busca))
-            bx2 = int(min(cinza_t.shape[1], ox + mw + busca))
-            by2 = int(min(cinza_t.shape[0], oy0 + mh + busca))
-            janela = cinza_t[by1:by2, bx1:bx2]
-            if janela.shape[0] < mh or janela.shape[1] < mw:
-                continue
-            res = cv2.matchTemplate(janela, mod, cv2.TM_CCOEFF_NORMED)
-            _, val, _, loc = cv2.minMaxLoc(res)
-            if val > melhor[0]:
-                melhor = (val, np.array([bx1 + loc[0], by1 + loc[1]]) + off * s)
-        if melhor[1] is not None:
-            centros[t] = melhor[1]
-            conf[t] = melhor[0] >= SCORE_MIN
+        cinza = cv2.cvtColor(quadro, cv2.COLOR_BGR2GRAY)
+        if t < q:
+            # previsão grosseira pela compensação global + margem folgada
+            M = inv[t] @ Ts[q]
+            c = aplicar_pontos(M, np.array([aro["cx"], aro["cy"]], float))
+            m = 3.5 * lw * escala_de(M) + 150
+            x0, y0 = int(max(0, c[0] - m)), int(max(0, c[1] - m))
+            pedacos[t] = (cinza[y0:int(c[1] + m), x0:int(c[0] + m)].copy(), x0, y0)
+            continue
+        _guardar(centros, conf, t, *frente.passo(t, cinza))
+
+    tras = _SeguidorAro(modelo, off, aro, q, Ts, inv)
+    for t in range(q - 1, -1, -1):
+        if t in pedacos:
+            img, x0, y0 = pedacos.pop(t)
+            if img.size:
+                _guardar(centros, conf, t, *tras.passo(t, img, x0, y0))
     return centros, conf
 
 

@@ -1,8 +1,8 @@
 // Processamento completo no navegador: quadros do vídeo -> detecção -> câmera -> aro -> métricas.
 import { DetectorBola, DetectorPose } from "./deteccao.js";
 import {
-  acharAro, aplicar, caixasDe, carregarOpenCV, corrigirComAro, deslocamentoMax, escalaDe, EstimadorMovimento,
-  inv, modeloAro, mul,
+  aplicar, caixasDe, carregarOpenCV, corrigirComAro, deslocamentoMax, escalaDe, EstimadorMovimento,
+  inv, modeloAro, mul, SeguidorAro,
 } from "./movimento.js";
 import { poseParaArray, rastrearBola } from "./rastreio.js";
 import { analisar as analisarMetricas } from "./analise.js";
@@ -127,13 +127,19 @@ export async function seguirAro(blob, det, aro, { aoProgresso = () => {}, cancel
     if (!m) return { Ts: det.Ts, pct: 0 };
     const centros = new Array(det.n).fill(null), conf = new Array(det.n).fill(false);
     try {
-      for (let t = 0; t < det.n; t++) {
+      // a partir do quadro marcado: para frente e depois para trás
+      const ordem = [];
+      for (let t = q; t < det.n; t++) ordem.push([t, 0]);
+      for (let t = q - 1; t >= 0; t--) ordem.push([t, 1]);
+      const seguidores = [new SeguidorAro(m, q, det.Ts), new SeguidorAro(m, q, det.Ts)];
+      for (let i = 0; i < ordem.length; i++) {
+        const [t, lado] = ordem[i];
         if (cancelado()) throw new Error("cancelado");
         await irPara(v.video, (t + 0.5) / det.fps);
         ctx.drawImage(v.video, 0, 0, det.W, det.H);
-        const r = acharAro(cv, canvas, m, mul(inv(det.Ts[t]), det.Ts[q]));
-        centros[t] = r.centro; conf[t] = r.score >= 0.55;
-        if (t % 5 === 0) aoProgresso("Seguindo o aro no vídeo", (t + 1) / det.n);
+        const r = seguidores[lado].passo(cv, canvas, t);
+        if (r.centro) { centros[t] = r.centro; conf[t] = r.ok; }
+        if (i % 5 === 0) aoProgresso("Seguindo o aro no vídeo", (i + 1) / det.n);
       }
     } finally { m.modelo.delete(); }
     const pct = Math.round((1000 * conf.filter(Boolean).length) / det.n) / 10;
