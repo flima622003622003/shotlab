@@ -37,6 +37,7 @@ h3 { font-size: 1.25rem; margin-top: 1.75rem; }
 }
 .topo h1 { font-size: 1.2rem; margin: 0; }
 .topo h1 span { color: var(--texto-3); font-weight: 400; font-size: .95rem; margin-left: .4rem; }
+.topo h1 .versao { color: var(--texto-3); font-weight: 400; font-size: .75rem; margin-left: .5rem; }
 
 .layout { display: grid; grid-template-columns: 260px 1fr; min-height: calc(100vh - 57px); }
 .lateral { border-right: 1px solid var(--borda); padding: 1rem; background: var(--superficie); }
