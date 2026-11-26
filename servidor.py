@@ -45,7 +45,7 @@ async def sem_cache_na_interface(request, call_next):
     return resp
 
 fila = ThreadPoolExecutor(max_workers=1)   # trabalho pesado de CPU: um de cada vez
-trava = threading.Lock()
+trava = threading.RLock()   # leituras e gravações do meta.json (gravar_meta lê dentro dela)
 
 
 # ------------------------------------------------------------------ meta
@@ -58,14 +58,29 @@ def pasta_de(sid: str) -> Path:
 
 
 def ler_meta(p: Path) -> dict:
-    return json.loads((p / "meta.json").read_text(encoding="utf-8"))
+    with trava:   # nunca lê enquanto outra thread troca o arquivo
+        return json.loads((p / "meta.json").read_text(encoding="utf-8"))
+
+
+def _gravar_atomico(destino: Path, texto: str) -> None:
+    """Grava num arquivo temporário e troca de uma vez: se o servidor cair no meio, o
+    meta.json antigo continua inteiro. (Leituras concorrentes são evitadas pela trava.)"""
+    tmp = destino.with_suffix(".tmp")
+    tmp.write_text(texto, encoding="utf-8")
+    for tentativa in range(20):
+        try:
+            os.replace(tmp, destino)
+            return
+        except PermissionError:   # Windows: antivírus/indexador pode estar com o arquivo aberto
+            time.sleep(0.05)
+    os.replace(tmp, destino)
 
 
 def gravar_meta(p: Path, **mudancas) -> dict:
     with trava:
         meta = ler_meta(p) if (p / "meta.json").exists() else {}
         meta.update(mudancas)
-        (p / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+        _gravar_atomico(p / "meta.json", json.dumps(meta, ensure_ascii=False, indent=2))
         return meta
 
 
